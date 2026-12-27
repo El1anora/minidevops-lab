@@ -1,0 +1,104 @@
+---
+- name: Install and configure Gogs on AlmaLinux 9
+  hosts: gogs_servers
+  become: true
+
+  vars:
+    gogs_version: "0.13.0"
+    gogs_url: "https://dl.gogs.io/{{ gogs_version }}/gogs_{{ gogs_version }}_linux_amd64.tar.gz"
+    gogs_dir: "/opt/gogs"
+    gogs_user: "git"
+
+  tasks:
+    - name: Install required packages (git, tar, wget, firewalld)
+      ansible.builtin.dnf:
+        name:
+          - git
+          - tar
+          - wget
+          - firewalld
+          - python3-firewall
+        state: present
+
+    - name: Ensure git system user exists
+      ansible.builtin.user:
+        name: "{{ gogs_user }}"
+        system: true
+        shell: /bin/bash
+        home: "/home/{{ gogs_user }}"
+        create_home: true
+        comment: "Git Version Control"
+
+    - name: Download and extract Gogs archive
+      ansible.builtin.unarchive:
+        src: "{{ gogs_url }}"
+        dest: /opt
+        remote_src: true
+        creates: "{{ gogs_dir }}/gogs"
+
+    - name: Ensure log and config directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ gogs_user }}"
+        group: "{{ gogs_user }}"
+        mode: "0755"
+      loop:
+        - /var/log/gogs
+        - "{{ gogs_dir }}/custom/conf"
+
+    - name: Set ownership of Gogs directory
+      ansible.builtin.file:
+        path: "{{ gogs_dir }}"
+        owner: "{{ gogs_user }}"
+        group: "{{ gogs_user }}"
+        recurse: true
+
+    - name: Create systemd service file for Gogs
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/gogs.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Gogs Git Service
+          After=network.target
+
+          [Service]
+          Type=simple
+          User={{ gogs_user }}
+          Group={{ gogs_user }}
+          WorkingDirectory={{ gogs_dir }}
+          ExecStart={{ gogs_dir }}/gogs web
+          Restart=always
+          Environment=USER={{ gogs_user }} HOME=/home/{{ gogs_user }}
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Reload systemd and restart Gogs
+
+    - name: Ensure Gogs service is enabled and running
+      ansible.builtin.systemd:
+        name: gogs
+        enabled: true
+        state: started
+        daemon_reload: true
+
+    - name: Ensure firewalld is running and enabled
+      ansible.builtin.systemd:
+        name: firewalld
+        enabled: true
+        state: started
+
+    - name: Allow port 3000 in firewalld
+      ansible.posix.firewalld:
+        port: 3000/tcp
+        permanent: true
+        state: enabled
+        immediate: true
+
+  handlers:
+    - name: Reload systemd and restart Gogs
+      ansible.builtin.systemd:
+        name: gogs
+        daemon_reload: true
+        state: restarted
